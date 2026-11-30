@@ -29,146 +29,301 @@ Compare the performance of the CUDA-based Bubble Sort and Merge Sort with a CPU-
 Discuss the differences in execution time and explain the limitations of Bubble Sort and Merge Sort when parallelized on the GPU.
 ## PROGRAM:
 ```
-cuda_code = r"""
-#include <stdlib.h>
+%%writefile sorting.cu
 #include <stdio.h>
-#include <cublas_v2.h>
-#include <cuda_runtime.h>
-#include <time.h>
-#include <math.h>
-
-// Define matrix indexing for column-major order
-#define index(i,j,ld) (((j)*(ld))+(i))
-
-// Initialize matrices with smaller values for numerical stability
-void initializeMatrix(float *matrix, int size) {
-    for (int i = 0; i < size; i++) {
-        for (int j = 0; j < size; j++) {
-            matrix[index(i, j, size)] = (float)(i + j) / size;
+#include <stdlib.h>
+#include <cuda.h>
+#include <chrono>
+// Kernel for Bubble Sort
+__global__ void bubbleSortKernel(int *d_arr, int n) {
+    int temp;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    // Each thread handles a single bubble sort pass
+    for (int i = 0; i < n - 1; i++) {
+        if (idx < n - 1 - i) {
+            if (d_arr[idx] > d_arr[idx + 1]) {
+                // Swap
+                temp = d_arr[idx];
+                d_arr[idx] = d_arr[idx + 1];
+                d_arr[idx + 1] = temp;
+            }
         }
+        __syncthreads(); // Synchronize threads after each pass
     }
 }
 
-// CPU matrix multiplication (column-major order)
-void cpuMatrixMultiplication(float *A, float *B, float *C, int n) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            C[index(i, j, n)] = 0.0f;
-            for (int k = 0; k < n; k++) {
-                C[index(i, j, n)] += A[index(i, k, n)] * B[index(k, j, n)];
-            }
-        }
-    }
-}
+// Device function for merging arrays
+__device__ void merge(int *arr, int left, int mid, int right) {
+    int i, j, k;
+    int n1 = mid - left + 1;
+    int n2 = right - mid;
 
-int main() {
-    int sizes[] = {256, 512, 1024};
-    int numSizes = 3;
+    int *L = (int*)malloc(n1 * sizeof(int));
+    int *R = (int*)malloc(n2 * sizeof(int));
 
-    for (int s = 0; s < numSizes; s++) {
-        int size = sizes[s];
-        printf("\nRunning matrix multiplication for size: %d x %d\n", size, size);
+    for (i = 0; i < n1; i++)
+        L[i] = arr[left + i];
+    for (j = 0; j < n2; j++)
+        R[j] = arr[mid + 1 + j];
 
-        // Allocate host memory (aligned to 32-byte boundaries)
-        float *A = (float*)aligned_alloc(32, size * size * sizeof(float));
-        float *B = (float*)aligned_alloc(32, size * size * sizeof(float));
-        float *C_cpu = (float*)aligned_alloc(32, size * size * sizeof(float));
-        float *C_gpu = (float*)aligned_alloc(32, size * size * sizeof(float));
-
-        // Initialize matrices A and B
-        initializeMatrix(A, size);
-        initializeMatrix(B, size);
-
-        // Timing CPU matrix multiplication
-        clock_t start_cpu = clock();
-        cpuMatrixMultiplication(A, B, C_cpu, size);
-        clock_t end_cpu = clock();
-        double time_cpu = ((double)(end_cpu - start_cpu)) / CLOCKS_PER_SEC;
-        printf("CPU Matrix Multiplication Time: %f seconds\n", time_cpu);
-
-        // Allocate device memory
-        //Write Your Code Here
-
-        float *d_A, *d_B, *d_C;
-        cudaMalloc((void**)&d_A, size* size * sizeof(float));
-        cudaMalloc((void**)&d_B, size* size * sizeof(float)); 
-        cudaMalloc((void**)&d_C, size* size * sizeof(float));
-
-        // Copy matrices from host to device
-        cudaMemcpy(d_A, A, size * size * sizeof(float), cudaMemcpyHostToDevice);
-        cudaMemcpy(d_B, B, size * size * sizeof(float), cudaMemcpyHostToDevice);
-
-        // Create cuBLAS handle
-
-        //Write Your Code Here
-
-        cublasHandle_t handle;
-        cublasCreate(&handle);
-
-        float alpha = 1.0f;
-        float beta = 0.0f;
-
-        // Timing GPU matrix multiplication using cuBLAS
-        //Write Your Code Here
-
-        cudaEvent_t start, stop;
-        cudaEventCreate(&start);
-        cudaEventCreate(&stop);
-        cudaEventRecord(start);
-
-        // Matrix multiplication using cuBLAS (column-major order)
-        cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, size, size, size, &alpha, d_B, size, d_A, size, &beta, d_C, size);
-
-        cudaEventRecord(stop);
-        cudaEventSynchronize(stop);
-
-        float time_gpu;
-        cudaEventElapsedTime(&time_gpu, start, stop);
-        printf("GPU Matrix Multiplication Time (cuBLAS): %f milliseconds\n", time_gpu);
-
-        // Copy result back to host
-        cudaMemcpy(C_gpu, d_C, size * size * sizeof(float), cudaMemcpyDeviceToHost);
-
-        // Verify the results using relative error
-        int errors = 0;
-        float max_relative_error = 1e-4;
-        for (int i = 0; i < size * size; i++) {
-            float relative_error = fabs(C_cpu[i] - C_gpu[i]) / fmax(fabs(C_cpu[i]), fabs(C_gpu[i]));
-            if (relative_error > max_relative_error) {
-                errors++;
-            }
-        }
-        if (errors == 0) {
-            printf("Results verified successfully for size %d x %d\n", size, size);
+    i = 0;
+    j = 0;
+    k = left;
+    while (i < n1 && j < n2) {
+        if (L[i] <= R[j]) {
+            arr[k] = L[i];
+            i++;
         } else {
-            printf("Discrepancies found in the results for size %d x %d\n", size, size);
+            arr[k] = R[j];
+            j++;
         }
-
-        // Clean up
-        cublasDestroy(handle);
-        cudaFree(d_A);
-        cudaFree(d_B);
-        cudaFree(d_C);
-        free(A);
-        free(B);
-        free(C_cpu);
-        free(C_gpu);
+        k++;
+    }
+    while (i < n1) {
+        arr[k] = L[i];
+        i++;
+        k++;
     }
 
+    while (j < n2) {
+        arr[k] = R[j];
+        j++;
+        k++;
+    }
+
+    free(L);
+    free(R);
+}
+
+// Kernel for Merge Sort
+__global__ void mergeSortKernel(int *d_arr, int *d_temp, int n) {
+    for (int size = 1; size < n; size *= 2) {
+        int left = 0;
+        while (left + size < n) {
+            int mid = left + size - 1;
+            int right = min(left + 2 * size - 1, n - 1);
+
+            merge(d_arr, left, mid, right); // Call device merge
+            left += 2 * size;
+        }
+        // Copy merged result back to d_arr
+        for (int i = 0; i < n; i++) {
+            d_temp[i] = d_arr[i];
+        }
+        for (int i = 0; i < n; i++) {
+            d_arr[i] = d_temp[i];
+        }
+    }
+}
+
+// Host function for merging arrays
+void mergeHost(int *arr, int left, int mid, int right) {
+    int i, j, k;
+    int n1 = mid - left + 1;
+    int n2 = right - mid;
+
+    int *L = (int*)malloc(n1 * sizeof(int));
+    int *R = (int*)malloc(n2 * sizeof(int));
+
+    for (i = 0; i < n1; i++)
+        L[i] = arr[left + i];
+    for (j = 0; j < n2; j++)
+        R[j] = arr[mid + 1 + j];
+
+    i = 0;
+    j = 0;
+    k = left;
+
+    while (i < n1 && j < n2) {
+        if (L[i] <= R[j]) {
+            arr[k] = L[i];
+            i++;
+        } else {
+            arr[k] = R[j];
+            j++;
+        }
+        k++;
+    }
+
+    while (i < n1) {
+        arr[k] = L[i];
+        i++;
+        k++;
+    }
+
+    while (j < n2) {
+        arr[k] = R[j];
+        j++;
+        k++;
+    }
+
+    free(L);
+    free(R);
+}
+
+// Bubble Sort on GPU
+void bubbleSort(int *arr, int n) {
+    int *d_arr;
+    cudaMalloc((void**)&d_arr, n * sizeof(int));
+    cudaMemcpy(d_arr, arr, n * sizeof(int), cudaMemcpyHostToDevice);
+
+    // Start GPU timing
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+    cudaEventRecord(start);
+
+    bubbleSortKernel<<<1, n>>>(d_arr, n);
+    cudaDeviceSynchronize(); // Wait for GPU to finish
+
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    float milliseconds = 0;
+    cudaEventElapsedTime(&milliseconds, start, stop);
+
+    cudaMemcpy(arr, d_arr, n * sizeof(int), cudaMemcpyDeviceToHost);
+    cudaFree(d_arr);
+
+    printf("Bubble Sort (GPU) took %f milliseconds\n", milliseconds);
+}
+
+// Merge Sort on GPU
+void mergeSort(int *arr, int n) {
+    int *d_arr, *d_temp;
+    cudaMalloc((void**)&d_arr, n * sizeof(int));
+    cudaMalloc((void**)&d_temp, n * sizeof(int));
+    cudaMemcpy(d_arr, arr, n * sizeof(int), cudaMemcpyHostToDevice);
+
+    // Start GPU timing
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+    cudaEventRecord(start);
+
+    mergeSortKernel<<<1, 1>>>(d_arr, d_temp, n);
+    cudaDeviceSynchronize(); // Wait for GPU to finish
+
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    float milliseconds = 0;
+    cudaEventElapsedTime(&milliseconds, start, stop);
+
+    cudaMemcpy(arr, d_arr, n * sizeof(int), cudaMemcpyDeviceToHost);
+    cudaFree(d_arr);
+    cudaFree(d_temp);
+
+    printf("Merge Sort (GPU) took %f milliseconds\n", milliseconds);
+}
+
+// Bubble Sort on CPU
+void bubbleSortCPU(int *arr, int n) {
+    auto start = std::chrono::high_resolution_clock::now();
+
+    for (int i = 0; i < n - 1; i++) {
+        for (int j = 0; j < n - i - 1; j++) {
+            if (arr[j] > arr[j + 1]) {
+                // Swap
+                int temp = arr[j];
+                arr[j] = arr[j + 1];
+                arr[j + 1] = temp;
+            }
+        }
+    }
+
+    auto end = std::chrono::high_resolution_clock::now();
+    std::chrono::duration<double, std::milli> duration = end - start;
+    printf("Bubble Sort (CPU) took %f milliseconds\n", duration.count());
+}
+
+// Merge Sort on CPU
+void mergeSortCPU(int *arr, int n) {
+    auto start = std::chrono::high_resolution_clock::now();
+
+    for (int size = 1; size < n; size *= 2) {
+        int left = 0;
+        while (left + size < n) {
+            int mid = left + size - 1;
+            int right = min(left + 2 * size - 1, n - 1);
+
+            mergeHost(arr, left, mid, right); // Call host merge
+            left += 2 * size;
+        }
+    }
+
+    auto end = std::chrono::high_resolution_clock::now();
+    std::chrono::duration<double, std::milli> duration = end - start;
+    printf("Merge Sort (CPU) took %f milliseconds\n", duration.count());
+}
+
+// Print array
+void printArray(int *arr, int n) {
+    for (int i = 0; i < n; i++)
+        printf("%d ", arr[i]);
+    printf("\n");
+}
+
+// Main function
+int main() {
+    int n = 10000; // Increase for larger datasets
+    int *arr = (int*)malloc(n * sizeof(int));
+
+    // Generating random array
+    for (int i = 0; i < n; i++) {
+        arr[i] = rand() % 1000;
+    }
+
+    printf("Original array: \n");
+    printArray(arr, n);
+
+    // Bubble Sort CPU
+    bubbleSortCPU(arr, n);
+    printf("Sorted array using Bubble Sort (CPU): \n");
+    printArray(arr, n);
+
+    // Generating random array again for GPU
+    for (int i = 0; i < n; i++) {
+        arr[i] = rand() % 1000;
+    }
+
+    // Bubble Sort GPU
+    bubbleSort(arr, n);
+    printf("Sorted array using Bubble Sort (GPU): \n");
+    printArray(arr, n);
+
+    // Generating random array again for Merge Sort
+    for (int i = 0; i < n; i++) {
+        arr[i] = rand() % 1000;
+    }
+
+    printf("Original array: \n");
+    printArray(arr, n);
+
+    // Merge Sort CPU
+    mergeSortCPU(arr, n);
+    printf("Sorted array using Merge Sort (CPU): \n");
+    printArray(arr, n);
+
+    // Generating random array again for GPU
+    for (int i = 0; i < n; i++) {
+        arr[i] = rand() % 1000;
+    }
+
+    // Merge Sort GPU
+    mergeSort(arr, n);
+    printf("Sorted array using Merge Sort (GPU): \n");
+    printArray(arr, n);
+
+    free(arr);
     return 0;
 }
-"""
-
-# Save the CUDA code to a file
-with open("matrix_multiplication.cu", "w") as file:
-    file.write(cuda_code)
-
 ```
 
 ## OUTPUT:
 
-<img width="650" height="326" alt="image" src="https://github.com/user-attachments/assets/e9aee884-2d7d-42e3-99cf-6ca692b1f851" />
+<img width="937" height="208" alt="image" src="https://github.com/user-attachments/assets/4c7b3d8f-d914-49c4-843c-3c439d8b33e1" />
 
 
 ## RESULT:
-Thus, the program has been executed using CUDA to ________________.
+Thus, the program has been executed using CUDA to implement Bubble Sort and Merge Sort on both CPU and GPU. The execution times were measured and compared. Merge Sort is generally faster than Bubble Sort for large datasets.
